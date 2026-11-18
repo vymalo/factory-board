@@ -81,9 +81,21 @@ impl TestKeypair {
         roles: Vec<&str>,
         exp_offset_secs: i64,
     ) -> String {
+        self.sign_with_kid(iss, aud, sub, roles, exp_offset_secs, Some(&self.kid))
+    }
+
+    fn sign_with_kid(
+        &self,
+        iss: &str,
+        aud: &str,
+        sub: &str,
+        roles: Vec<&str>,
+        exp_offset_secs: i64,
+        kid: Option<&str>,
+    ) -> String {
         let now = Utc::now().timestamp();
         let mut header = Header::new(Algorithm::RS256);
-        header.kid = Some(self.kid.clone());
+        header.kid = kid.map(ToOwned::to_owned);
         let claims = TestJwtClaims {
             iss: iss.to_owned(),
             sub: sub.to_owned(),
@@ -137,14 +149,14 @@ async fn connect_test_pg() -> Option<PgPool> {
     Some(pool)
 }
 
-async fn send_json(
+async fn send_json_with_headers(
     app: &axum::Router,
     method: &str,
     uri: &str,
     token: Option<&str>,
     idempotency_key: Option<&str>,
     body: Option<serde_json::Value>,
-) -> (StatusCode, serde_json::Value) {
+) -> (StatusCode, axum::http::HeaderMap, serde_json::Value) {
     let mut builder = Request::builder().method(method).uri(uri);
     if let Some(tok) = token {
         builder = builder.header("authorization", format!("Bearer {tok}"));
@@ -165,6 +177,7 @@ async fn send_json(
         .unwrap();
     let resp = app.clone().oneshot(req).await.unwrap();
     let status = resp.status();
+    let headers = resp.headers().clone();
     let bytes = to_bytes(resp.into_body(), 2 * 1024 * 1024).await.unwrap();
     let json = if bytes.is_empty() {
         serde_json::Value::Null
@@ -173,6 +186,19 @@ async fn send_json(
             serde_json::Value::String(String::from_utf8_lossy(&bytes).into_owned())
         })
     };
+    (status, headers, json)
+}
+
+async fn send_json(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    token: Option<&str>,
+    idempotency_key: Option<&str>,
+    body: Option<serde_json::Value>,
+) -> (StatusCode, serde_json::Value) {
+    let (status, _, json) =
+        send_json_with_headers(app, method, uri, token, idempotency_key, body).await;
     (status, json)
 }
 
@@ -318,6 +344,60 @@ async fn auth_provider_enforces_jwt_claims_and_post_auth_idempotency_key() {
         .await
         .expect_err("wrong audience must fail");
     assert_eq!(err.status_code(), StatusCode::UNAUTHORIZED);
+
+    // 6. Missing `kid` header under require_kid = true -> 401 (never 500)
+    let missing_kid = keys.sign_with_kid(
+        "http://mock-oidc:8080",
+        "dev-chat",
+        "mock-9f86d081884c7d65",
+        vec!["user"],
+        300,
+        None,
+    );
+    let mut missing_kid_headers = http::HeaderMap::new();
+    missing_kid_headers.insert(
+        "authorization",
+        format!("Bearer {missing_kid}").parse().unwrap(),
+    );
+    let req = cratestack::RequestContext {
+        method: "GET",
+        path: "/projects",
+        query: None,
+        headers: &missing_kid_headers,
+        body: &[],
+        extensions: &extensions,
+    };
+    let err = cratestack::AuthProvider::authenticate(&auth, &req)
+        .await
+        .expect_err("missing kid under require_kid=true must fail with 401");
+    assert_eq!(err.status_code(), StatusCode::UNAUTHORIZED);
+
+    // 7. Unknown `kid` header -> 401 (never 500)
+    let unknown_kid = keys.sign_with_kid(
+        "http://mock-oidc:8080",
+        "dev-chat",
+        "mock-9f86d081884c7d65",
+        vec!["user"],
+        300,
+        Some("nonexistent-kid"),
+    );
+    let mut unknown_kid_headers = http::HeaderMap::new();
+    unknown_kid_headers.insert(
+        "authorization",
+        format!("Bearer {unknown_kid}").parse().unwrap(),
+    );
+    let req = cratestack::RequestContext {
+        method: "GET",
+        path: "/projects",
+        query: None,
+        headers: &unknown_kid_headers,
+        body: &[],
+        extensions: &extensions,
+    };
+    let err = cratestack::AuthProvider::authenticate(&auth, &req)
+        .await
+        .expect_err("unknown kid must fail with 401");
+    assert_eq!(err.status_code(), StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
@@ -393,6 +473,84 @@ async fn postgres_end_to_end_board_procedures_idempotency_and_webhooks() {
     assert_eq!(
         idem_count.0, 0,
         "unauthenticated call must not touch idempotency table"
+    );
+
+    // Missing-`kid` (when require_kid = true) and unknown-`kid` Bearer JWTs return 401 Unauthorized
+    // with WWW-Authenticate and leave zero rows in post_auth_idempotency.
+    let missing_kid_jwt = keys.sign_with_kid(
+        "http://mock-oidc:8080",
+        "dev-chat",
+        "mock-user-a-hash",
+        vec!["user"],
+        300,
+        None,
+    );
+    let (status, headers, body) = send_json_with_headers(
+        &app,
+        "POST",
+        "/$procs/createProject",
+        Some(&missing_kid_jwt),
+        Some("missing-kid-key"),
+        Some(serde_json::json!({
+            "args": { "name": "MissingKid", "slug": "missing-kid", "repoFullName": "marcjazz/mk" }
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "missing kid JWT must return 401, got {status}: {body}"
+    );
+    let www_auth = headers
+        .get("www-authenticate")
+        .and_then(|v| v.to_str().ok())
+        .expect("missing kid 401 must include WWW-Authenticate header");
+    assert!(
+        www_auth.contains("Bearer") && www_auth.contains("invalid_token"),
+        "unexpected WWW-Authenticate header: {www_auth}"
+    );
+
+    let unknown_kid_jwt = keys.sign_with_kid(
+        "http://mock-oidc:8080",
+        "dev-chat",
+        "mock-user-a-hash",
+        vec!["user"],
+        300,
+        Some("nonexistent-kid"),
+    );
+    let (status, headers, body) = send_json_with_headers(
+        &app,
+        "POST",
+        "/$procs/createProject",
+        Some(&unknown_kid_jwt),
+        Some("unknown-kid-key"),
+        Some(serde_json::json!({
+            "args": { "name": "UnknownKid", "slug": "unknown-kid", "repoFullName": "marcjazz/uk" }
+        })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "unknown kid JWT must return 401, got {status}: {body}"
+    );
+    let www_auth = headers
+        .get("www-authenticate")
+        .and_then(|v| v.to_str().ok())
+        .expect("unknown kid 401 must include WWW-Authenticate header");
+    assert!(
+        www_auth.contains("Bearer") && www_auth.contains("invalid_token"),
+        "unexpected WWW-Authenticate header: {www_auth}"
+    );
+
+    let idem_count: (i64,) =
+        cratestack::sqlx::query_as("SELECT COUNT(*)::BIGINT FROM post_auth_idempotency")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        idem_count.0, 0,
+        "missing/unknown kid JWTs must not touch idempotency table"
     );
 
     // Direct mutating REST route is suppressed via @@internal
@@ -815,7 +973,123 @@ async fn postgres_end_to_end_board_procedures_idempotency_and_webhooks() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
-    // /readyz returns 503 when JWKS endpoint is unreachable
+    // Multi-project GitHub webhook: two projects sharing repoFullName both have matching cards updated
+    let (status, dup_proj_1) = send_json(
+        &app,
+        "POST",
+        "/$procs/createProject",
+        Some(&user_a_jwt),
+        Some("dup-proj-1"),
+        Some(serde_json::json!({
+            "args": {
+                "name": "Shared Repo 1",
+                "slug": "shared-repo-1",
+                "repoFullName": "marcjazz/shared-repo"
+            }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "dup_proj_1 failed: {dup_proj_1}");
+    let dup_proj_1_id: Uuid = serde_json::from_value(dup_proj_1["id"].clone()).unwrap();
+
+    let (status, dup_proj_2) = send_json(
+        &app,
+        "POST",
+        "/$procs/createProject",
+        Some(&user_b_jwt),
+        Some("dup-proj-2"),
+        Some(serde_json::json!({
+            "args": {
+                "name": "Shared Repo 2",
+                "slug": "shared-repo-2",
+                "repoFullName": "marcjazz/shared-repo"
+            }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "dup_proj_2 failed: {dup_proj_2}");
+    let dup_proj_2_id: Uuid = serde_json::from_value(dup_proj_2["id"].clone()).unwrap();
+
+    let (status, dup_card_1) = send_json(
+        &app,
+        "POST",
+        "/$procs/createCard",
+        Some(&user_a_jwt),
+        Some("dup-card-1"),
+        Some(serde_json::json!({
+            "args": {
+                "projectId": dup_proj_1_id,
+                "title": "Shared Card 1",
+                "agentId": "adam-coder-fast",
+                "branchName": "feat/shared"
+            }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "dup_card_1 failed: {dup_card_1}");
+    let dup_card_1_id: Uuid = serde_json::from_value(dup_card_1["id"].clone()).unwrap();
+
+    let (status, dup_card_2) = send_json(
+        &app,
+        "POST",
+        "/$procs/createCard",
+        Some(&user_b_jwt),
+        Some("dup-card-2"),
+        Some(serde_json::json!({
+            "args": {
+                "projectId": dup_proj_2_id,
+                "title": "Shared Card 2",
+                "agentId": "adam-coder-budget",
+                "branchName": "feat/shared"
+            }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "dup_card_2 failed: {dup_card_2}");
+    let dup_card_2_id: Uuid = serde_json::from_value(dup_card_2["id"].clone()).unwrap();
+
+    let shared_pr_bytes = serde_json::to_vec(&serde_json::json!({
+        "action": "opened",
+        "repository": { "full_name": "marcjazz/shared-repo" },
+        "pull_request": {
+            "number": 99,
+            "html_url": "https://github.com/marcjazz/shared-repo/pull/99",
+            "head": { "ref": "feat/shared" },
+            "merged": false,
+            "draft": false
+        }
+    }))
+    .unwrap();
+    let req = Request::post("/webhooks/github")
+        .header("x-github-event", "pull_request")
+        .header(
+            "x-hub-signature-256",
+            github_signature(gh_secret, &shared_pr_bytes),
+        )
+        .body(Body::from(shared_pr_bytes))
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let resp_bytes = to_bytes(resp.into_body(), 64 * 1024).await.unwrap();
+    let resp_json: serde_json::Value = serde_json::from_slice(&resp_bytes).unwrap();
+    assert_eq!(resp_json["updated_cards"], 2);
+
+    for cid in [dup_card_1_id, dup_card_2_id] {
+        let (status, fetched) = send_json(
+            &app,
+            "GET",
+            &format!("/board_cards/{cid}"),
+            Some(&user_a_jwt),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(fetched["prNumber"], 99);
+        assert_eq!(fetched["column"], "in_review");
+    }
+
+    // /readyz and JWT verification against unreachable JWKS endpoint both return 503 (not 500)
     let unready_auth = BoardAuthProvider::from_settings(AuthSettings {
         issuer: Some("http://127.0.0.1:1".to_owned()),
         jwks_url: Some("http://127.0.0.1:1/jwks".to_owned()),
@@ -827,5 +1101,16 @@ async fn postgres_end_to_end_board_procedures_idempotency_and_webhooks() {
     .unwrap();
     let unready_app = build_app_router(pool.clone(), unready_auth, None, None);
     let (status, _) = send_json(&unready_app, "GET", "/readyz", None, None, None).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+
+    let (status, _) = send_json(
+        &unready_app,
+        "GET",
+        "/projects",
+        Some(&user_a_jwt),
+        None,
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
 }

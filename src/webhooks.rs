@@ -176,34 +176,36 @@ async fn find_matching_cards(
             )
         })?;
 
-    let Some(proj) = projects.into_iter().next() else {
+    if projects.is_empty() {
         return Ok(Vec::new());
-    };
+    }
 
-    let cards = db
-        .board_card()
-        .find_many()
-        .where_(board_card::projectId().eq(proj.id))
-        .run(ctx)
-        .await
-        .map_err(|e| {
-            Box::new(
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(serde_json::json!({ "error": e.to_string() })),
+    let mut matched = Vec::new();
+    for proj in projects {
+        let cards = db
+            .board_card()
+            .find_many()
+            .where_(board_card::projectId().eq(proj.id))
+            .run(ctx)
+            .await
+            .map_err(|e| {
+                Box::new(
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(serde_json::json!({ "error": e.to_string() })),
+                    )
+                        .into_response(),
                 )
-                    .into_response(),
-            )
-        })?;
+            })?;
 
-    Ok(cards
-        .into_iter()
-        .filter(|c| {
+        matched.extend(cards.into_iter().filter(|c| {
             let pr_match = c.prNumber.is_some_and(|n| pr_numbers.contains(&n));
             let branch_match = branch_name.is_some_and(|b| c.branchName.as_deref() == Some(b));
             pr_match || branch_match
-        })
-        .collect())
+        }));
+    }
+
+    Ok(matched)
 }
 
 pub async fn handle_github_webhook(

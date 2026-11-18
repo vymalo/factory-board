@@ -134,6 +134,35 @@ fn map_resource_refusal(refusal: authkestra::resource::ResourceRefusal) -> Crate
         );
     }
     if refusal.status >= 500 {
+        let desc = refusal
+            .error_description
+            .as_deref()
+            .unwrap_or(refusal.error.as_str());
+        let desc_lower = desc.to_ascii_lowercase();
+
+        // authkestra-resource 0.15.3 surfaces ValidationError::MissingKid and
+        // ValidationError::KeyNotFound via ResourceRefusal::internal_error (status = 500).
+        // Both are invalid client-supplied credentials and must return 401 Unauthorized.
+        if refusal.status == 500
+            && (desc_lower.contains("missing a 'kid' header")
+                || desc_lower.contains("missing 'kid'")
+                || desc_lower.contains("key not found")
+                || desc_lower.contains("no matching key"))
+        {
+            return AuthRefusal::unauthenticated(desc.to_owned())
+                .with_challenge("Bearer error=\"invalid_token\"")
+                .with_member("error", Value::String("invalid_token".to_owned()))
+                .into_error();
+        }
+
+        // Upstream JWKS / OIDC discovery HTTP/network errors surfaced via status 500
+        // represent temporary verifier unavailability rather than an internal bug.
+        if refusal.status == 500
+            && (desc_lower.starts_with("http error:") || desc_lower.starts_with("discovery error:"))
+        {
+            return CratestackError::Unavailable(desc.to_owned());
+        }
+
         return CratestackError::Internal(
             refusal
                 .error_description
@@ -227,5 +256,37 @@ impl AuthProvider for BoardAuthProvider {
         }
 
         Ok(ctx_builder.build())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use authkestra::resource::ResourceRefusal;
+    use axum::http::StatusCode;
+
+    use super::map_resource_refusal;
+
+    #[test]
+    fn map_resource_refusal_maps_missing_and_unknown_kid_to_401() {
+        let missing_kid = ResourceRefusal::internal_error(
+            "Token is missing a 'kid' header, which is required by this JWKS cache's strict validation policy",
+        );
+        let err = map_resource_refusal(missing_kid);
+        assert_eq!(err.status_code(), StatusCode::UNAUTHORIZED);
+
+        let key_not_found = ResourceRefusal::internal_error("Key not found in JWKS");
+        let err = map_resource_refusal(key_not_found);
+        assert_eq!(err.status_code(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[test]
+    fn map_resource_refusal_maps_jwks_http_to_503_and_preserves_real_500() {
+        let http_err = ResourceRefusal::internal_error("HTTP error: error sending request for url");
+        let err = map_resource_refusal(http_err);
+        assert_eq!(err.status_code(), StatusCode::SERVICE_UNAVAILABLE);
+
+        let unexpected = ResourceRefusal::internal_error("unexpected state machine failure");
+        let err = map_resource_refusal(unexpected);
+        assert_eq!(err.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
     }
 }

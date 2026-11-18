@@ -50,7 +50,11 @@ CRATESTACK_REQUIRE_VERSION=0.20.4 npx -y @cratestack/cli@0.20.4 contract check -
 CRATESTACK_REQUIRE_VERSION=0.20.4 npx -y @cratestack/cli@0.20.4 generate-typescript --schema schema/board.cstack --out sdk/ts --package-name @factory/board-sdk --check
 ```
 
-At runtime in `web/`, pass `basePath` in `CratestackClientOptions` (e.g. `boardOrigin || "/board"`).
+At runtime in `web/` (note `CratestackRuntime` defaults `basePath` to `"/api"`, while `factory-board` mounts routes at `/`):
+
+- When passing a direct `boardOrigin` as the constructor's `origin` argument, pass `{ basePath: "" }` in `CratestackClientOptions`.
+- When routing via same-origin Caddy (`handle_path /board/*`), pass `window.location.origin` as `origin` and `{ basePath: "/board" }` in `CratestackClientOptions`.
+- `sdk/ts/src/models.ts` depends on `decimal.js` (`dependencies` in `sdk/ts/package.json`); if M6 `web/` imports `sdk/ts/src` directly from source instead of a pre-built `dist/` package, include `decimal.js` in `web/package.json`.
 
 ## Build & Verification
 
