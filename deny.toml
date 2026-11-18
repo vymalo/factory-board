@@ -1,0 +1,70 @@
+# Cargo-deny configuration for factory-board.
+# Enforces pure-Rust TLS (rustls + ring) by explicitly banning aws-lc-rs and OpenSSL.
+
+[graph]
+targets = []
+all-features = false
+no-default-features = false
+
+[output]
+feature-depth = 1
+
+[advisories]
+ignore = [
+    "RUSTSEC-2023-0071", # rsa crate Marvin attack, no patch available yet
+    "RUSTSEC-2026-0387", # crypto-bigint 0.5.5 timing variability via jsonwebtoken -> p256/p384
+    "RUSTSEC-2026-0543", # chrono unmaintained notice, pinned by cratestack-pg 0.20.4 & authkestra 0.15.3
+]
+
+[licenses]
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "BSD-3-Clause",
+    "BSD-2-Clause",
+    "ISC",
+    "Zlib",
+    "BSL-1.0",
+    "OpenSSL",
+    "CDLA-Permissive-2.0",
+    "BlueOak-1.0.0",
+]
+confidence-threshold = 0.8
+exceptions = [
+    { allow = ["Apache-2.0 WITH LLVM-exception"], crate = "ar_archive_writer@0.5.5" },
+]
+
+[licenses.private]
+ignore = false
+registries = []
+
+[bans]
+multiple-versions = "warn"
+wildcards = "allow"
+highlight = "all"
+workspace-default-features = "allow"
+external-default-features = "allow"
+allow = []
+allow-workspace = false
+deny = [
+    { crate = "aws-lc-rs", reason = "Enforce pure-Rust ring TLS provider (no C/asm aws-lc-rs)" },
+    { crate = "aws-lc-sys", reason = "Enforce pure-Rust ring TLS provider (no C/asm aws-lc-sys)" },
+    { crate = "openssl", reason = "Enforce pure-Rust ring TLS provider (no OpenSSL)" },
+    { crate = "openssl-sys", reason = "Enforce pure-Rust ring TLS provider (no OpenSSL)" },
+]
+skip = []
+skip-tree = []
+
+[sources]
+unknown-registry = "warn"
+unknown-git = "warn"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
+
+[sources.allow-org]
+github = []
+gitlab = []
+bitbucket = []

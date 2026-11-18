@@ -1,0 +1,36 @@
+[package]
+name = "factory-board"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98.0"
+license = "Apache-2.0"
+description = "Companion CrateStack + Authkestra Kanban board and webhook state service for App Factory (ADR 0072)"
+
+[dependencies]
+authkestra = { version = "0.15.3", default-features = false, features = ["axum", "engine", "resource", "rustls-no-provider"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+chrono = { version = "0.4", features = ["serde"] }
+cratestack = { package = "cratestack-pg", version = "=0.20.4" }
+cratestack-service = "=0.20.4"
+hex = "0.4"
+hmac = "0.12"
+http = "1"
+include_dir = "0.7"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+subtle = "2.6"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["trace"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
+uuid = { version = "1", features = ["v4", "v7", "serde"] }
+
+[dev-dependencies]
+base64 = "0.22"
+jsonwebtoken = { version = "11", default-features = false, features = ["rust_crypto"] }
+rsa = "0.9"
+rand = "0.8"
+wiremock = "0.6"

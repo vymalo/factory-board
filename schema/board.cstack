@@ -1,0 +1,169 @@
+datasource db {
+  provider = "postgresql"
+  url = env("DATABASE_URL")
+}
+
+auth Principal {
+  sub String
+  roles String[]
+  email String?
+}
+
+enum BoardColumn {
+  backlog
+  ready
+  in_progress
+  in_review
+  done
+}
+
+model Project {
+  id Uuid @id
+  name String
+  slug String @unique
+  repoFullName String
+  defaultBranch String @default("main")
+  storePreflightId Uuid?
+  deployUrl String?
+  createdBy String
+  createdAt DateTime @default(now())
+
+  cards BoardCard[] @relation(fields: [id], references: [projectId])
+  storePreflights StorePreflight[] @relation(fields: [id], references: [projectId])
+
+  @@allow("read", auth() != null || auth().isSystem())
+  @@allow("create", auth() != null || auth().isSystem())
+  @@allow("update", auth() != null || auth().isSystem())
+  @@allow("delete", auth() != null || auth().isSystem())
+  @@internal("create")
+  @@internal("update")
+  @@internal("delete")
+}
+
+model StorePreflight {
+  id Uuid @id
+  projectId Uuid @unique
+  androidPackageName String
+  iosBundleId String
+  playAppCreated Boolean @default(false)
+  ascAppCreated Boolean @default(false)
+  signingReady Boolean @default(false)
+  verifiedAt DateTime?
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@allow("read", auth() != null || auth().isSystem())
+  @@allow("create", auth() != null || auth().isSystem())
+  @@allow("update", auth() != null || auth().isSystem())
+  @@allow("delete", auth() != null || auth().isSystem())
+  @@internal("create")
+  @@internal("update")
+  @@internal("delete")
+}
+
+model BoardCard {
+  id Uuid @id
+  projectId Uuid
+  title String
+  description String @default("")
+  column BoardColumn @default(backlog) @map("board_column")
+  position Int @default(0)
+  threadId Uuid @unique
+  agentId String
+  toolPreset String?
+  branchName String?
+  prNumber Int?
+  prUrl String?
+  ciStatus String?
+  deployStatus String?
+  storeStatus String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @default(now())
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@allow("read", auth() != null || auth().isSystem())
+  @@allow("create", auth() != null || auth().isSystem())
+  @@allow("update", auth() != null || auth().isSystem())
+  @@allow("delete", auth() != null || auth().isSystem())
+  @@internal("create")
+  @@internal("update")
+  @@internal("delete")
+}
+
+type NewProjectInput {
+  name String
+  slug String
+  repoFullName String
+  defaultBranch String?
+  deployUrl String?
+}
+
+type UpsertStorePreflightInput {
+  projectId Uuid
+  androidPackageName String
+  iosBundleId String
+  playAppCreated Boolean
+  ascAppCreated Boolean
+  signingReady Boolean
+}
+
+type NewCardInput {
+  projectId Uuid
+  title String
+  description String?
+  column BoardColumn?
+  position Int?
+  agentId String
+  toolPreset String?
+  branchName String?
+}
+
+type PatchCardInput {
+  id Uuid
+  title String?
+  description String?
+  column BoardColumn?
+  position Int?
+  agentId String?
+  toolPreset String?
+  branchName String?
+  prNumber Int?
+  prUrl String?
+  ciStatus String?
+  deployStatus String?
+  storeStatus String?
+}
+
+type MoveCardInput {
+  id Uuid
+  column BoardColumn
+  position Int
+}
+
+type DeleteCardInput {
+  id Uuid
+}
+
+type DeleteCardResult {
+  deleted Boolean
+  id Uuid
+}
+
+mutation procedure createProject(args: NewProjectInput): Project
+  @allow(auth() != null)
+
+mutation procedure upsertStorePreflight(args: UpsertStorePreflightInput): StorePreflight
+  @allow(auth() != null)
+
+mutation procedure createCard(args: NewCardInput): BoardCard
+  @allow(auth() != null)
+
+mutation procedure updateCard(args: PatchCardInput): BoardCard
+  @allow(auth() != null)
+
+mutation procedure moveCard(args: MoveCardInput): BoardCard
+  @allow(auth() != null)
+
+mutation procedure deleteCard(args: DeleteCardInput): DeleteCardResult
+  @allow(auth() != null)

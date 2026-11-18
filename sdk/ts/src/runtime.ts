@@ -1,0 +1,545 @@
+// A value import back into `models.ts`, which imports `JsonValue` from
+// this file in the other direction. The cycle is fine and already
+// established by `rpc-runtime.ts.j2`'s identical import: the other leg is
+// `import type`, which is erased entirely at compile time.
+import { encodeBinaryAsJson } from "./models.js";
+import { COMPACT_JSON_CONTENT_TYPE, RestCompactSession } from "./compact.js";
+import type { RestCompactCall } from "./compact.js";
+
+export type JsonPrimitive = string | number | boolean | null;
+export type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue };
+
+// Hex-encoded SHA-256 of the schema's source bytes (issue #178) — baked in
+// at generation time from `TypeScriptGeneratorConfig::schema_sha256`. Sent
+// as `x-cratestack-schema-sha` on every request so a client compiled
+// against a stale `.cstack` schema shows up as a server-side
+// `tracing::warn!`, never a rejection. Empty when the CLI wasn't given a
+// schema fingerprint (e.g. this crate used as a library directly, or a
+// test) — the header is simply omitted in that case.
+export const SCHEMA_SHA256: string = "6d2214634ba5675f394c377593ef2c236043d356a452d4e5544ef4b4139f12c7";
+const SCHEMA_SHA_HEADER = "x-cratestack-schema-sha";
+
+// Per-op contract digests (binding version 2, cratestack#1123): what a signed
+// request to each op binds into its COSE AAD, keyed like the Rust client's
+// `OP_CONTRACTS` (the RPC op id, or "<METHOD> <route template>" on REST, plus
+// `batch` for `transport rpc`). Computed by the same `cratestack_core`
+// function the Rust macros call, so the two cannot disagree. Not used by the
+// unsigned runtime below: the sealers (ADR 0006 §11) read them.
+export const OP_CONTRACTS: Readonly<Record<string, string>> = {
+  "GET /board_cards": "04f6d3a78bdd61ec441872eb00e30628672e5768eb4d69e3eff4f9b833c9c1c2",
+  "GET /board_cards/{id}": "0b2eb18f45dcce010cd2fa1e88b34fde3e147099012a53859219e75a6b77f7ba",
+  "GET /projects": "dabbd1543d94ddd8607fca8a3ec3e5072ee847d947741a3e24259112548aa7d5",
+  "GET /projects/{id}": "90bfdda28cf9cccf5ac429ed5db9636c1fe07b8dbd5938f69a91c8aeb1b9ffaf",
+  "GET /store_preflights": "2991b9631eb6e7c949685bac27b7a2b934dca948ac6e95cb384440c8dd14565d",
+  "GET /store_preflights/{id}": "787adb08ce6ad80e555dfdc5698717c95d765c12e918898f3efe35a16106a4eb",
+  "POST /$procs/createCard": "0af7b2b724962d6bf9ec3d73227072eda86eb736e19a4aeb0c170b9e7852b551",
+  "POST /$procs/createProject": "299e3fb73033c7b41a29d16ee92e626000a117b4084ea80c247d491f8bcdcc1c",
+  "POST /$procs/deleteCard": "77590c6e003ba74238517cbb3b37d191a563bf43cda64e50214d4f0a82952a62",
+  "POST /$procs/moveCard": "cc740670892ceeb31c1f2770f98dae4c90e8fed72820cbf06e97a53b5063ca8e",
+  "POST /$procs/updateCard": "36a4949df0d96e5ce07c7083ebd38c9301469cfd46df8b975a5f752a5bfe3315",
+  "POST /$procs/upsertStorePreflight": "248b8e33e75fd9280f638e3b803b4772890780fb84f0d280070de26d06f8e79f",
+};
+// Hex of the whole-contract digest: moves when any op's contract does.
+export const CLIENT_CONTRACT_SHA256: string = "42713a4ddba8523b10e2f0be4502ad944c9bc02c417cea048a9aa4660f9875dd";
+
+// Base64 of the compact wire key tables for every op above (the artifact
+// `cratestack_core::compact::KeyTables::to_bytes` writes), read only when
+// `compactKeys` is on (see `./compact`).
+export const KEY_TABLES: string = "gwGYH5gkZ2FnZW50SWQAamJyYW5jaE5hbWUAaGNpU3RhdHVzAGZjb2x1bW4AaWNyZWF0ZWRBdABsZGVwbG95U3RhdHVzAGtkZXNjcmlwdGlvbgBiaWQAaHBvc2l0aW9uAGhwck51bWJlcgBlcHJVcmwAZ3Byb2plY3QCaXByb2plY3RJZABrc3RvcmVTdGF0dXMAaHRocmVhZElkAGV0aXRsZQBqdG9vbFByZXNldABpdXBkYXRlZEF0AJZlY2FyZHOCAAFpY3JlYXRlZEF0AGljcmVhdGVkQnkAbWRlZmF1bHRCcmFuY2gAaWRlcGxveVVybABiaWQAZG5hbWUAbHJlcG9GdWxsTmFtZQBkc2x1ZwBwc3RvcmVQcmVmbGlnaHRJZABvc3RvcmVQcmVmbGlnaHRzggADknJhbmRyb2lkUGFja2FnZU5hbWUAbWFzY0FwcENyZWF0ZWQAYmlkAGtpb3NCdW5kbGVJZABucGxheUFwcENyZWF0ZWQAZ3Byb2plY3QCaXByb2plY3RJZABsc2lnbmluZ1JlYWR5AGp2ZXJpZmllZEF0AJgkZ2FnZW50SWQAamJyYW5jaE5hbWUAaGNpU3RhdHVzAGZjb2x1bW4AaWNyZWF0ZWRBdABsZGVwbG95U3RhdHVzAGtkZXNjcmlwdGlvbgBiaWQAaHBvc2l0aW9uAGhwck51bWJlcgBlcHJVcmwAZ3Byb2plY3QFaXByb2plY3RJZABrc3RvcmVTdGF0dXMAaHRocmVhZElkAGV0aXRsZQBqdG9vbFByZXNldABpdXBkYXRlZEF0AJZlY2FyZHOCAARpY3JlYXRlZEF0AGljcmVhdGVkQnkAbWRlZmF1bHRCcmFuY2gAaWRlcGxveVVybABiaWQAZG5hbWUAbHJlcG9GdWxsTmFtZQBkc2x1ZwBwc3RvcmVQcmVmbGlnaHRJZABvc3RvcmVQcmVmbGlnaHRzggAGknJhbmRyb2lkUGFja2FnZU5hbWUAbWFzY0FwcENyZWF0ZWQAYmlkAGtpb3NCdW5kbGVJZABucGxheUFwcENyZWF0ZWQAZ3Byb2plY3QFaXByb2plY3RJZABsc2lnbmluZ1JlYWR5AGp2ZXJpZmllZEF0AJBnYWdlbnRJZABqYnJhbmNoTmFtZQBmY29sdW1uAGtkZXNjcmlwdGlvbgBocG9zaXRpb24AaXByb2plY3RJZABldGl0bGUAanRvb2xQcmVzZXQAgmRhcmdzB5gkZ2FnZW50SWQAamJyYW5jaE5hbWUAaGNpU3RhdHVzAGZjb2x1bW4AaWNyZWF0ZWRBdABsZGVwbG95U3RhdHVzAGtkZXNjcmlwdGlvbgBiaWQAaHBvc2l0aW9uAGhwck51bWJlcgBlcHJVcmwAZ3Byb2plY3QKaXByb2plY3RJZABrc3RvcmVTdGF0dXMAaHRocmVhZElkAGV0aXRsZQBqdG9vbFByZXNldABpdXBkYXRlZEF0AJZlY2FyZHOCAAlpY3JlYXRlZEF0AGljcmVhdGVkQnkAbWRlZmF1bHRCcmFuY2gAaWRlcGxveVVybABiaWQAZG5hbWUAbHJlcG9GdWxsTmFtZQBkc2x1ZwBwc3RvcmVQcmVmbGlnaHRJZABvc3RvcmVQcmVmbGlnaHRzggALknJhbmRyb2lkUGFja2FnZU5hbWUAbWFzY0FwcENyZWF0ZWQAYmlkAGtpb3NCdW5kbGVJZABucGxheUFwcENyZWF0ZWQAZ3Byb2plY3QKaXByb2plY3RJZABsc2lnbmluZ1JlYWR5AGp2ZXJpZmllZEF0AIptZGVmYXVsdEJyYW5jaABpZGVwbG95VXJsAGRuYW1lAGxyZXBvRnVsbE5hbWUAZHNsdWcAgmRhcmdzDIJiaWQAhGdkZWxldGVkAGJpZACCZGFyZ3MOmCRnYWdlbnRJZABqYnJhbmNoTmFtZQBoY2lTdGF0dXMAZmNvbHVtbgBpY3JlYXRlZEF0AGxkZXBsb3lTdGF0dXMAa2Rlc2NyaXB0aW9uAGJpZABocG9zaXRpb24AaHByTnVtYmVyAGVwclVybABncHJvamVjdBJpcHJvamVjdElkAGtzdG9yZVN0YXR1cwBodGhyZWFkSWQAZXRpdGxlAGp0b29sUHJlc2V0AGl1cGRhdGVkQXQAlmVjYXJkc4IAEWljcmVhdGVkQXQAaWNyZWF0ZWRCeQBtZGVmYXVsdEJyYW5jaABpZGVwbG95VXJsAGJpZABkbmFtZQBscmVwb0Z1bGxOYW1lAGRzbHVnAHBzdG9yZVByZWZsaWdodElkAG9zdG9yZVByZWZsaWdodHOCABOScmFuZHJvaWRQYWNrYWdlTmFtZQBtYXNjQXBwQ3JlYXRlZABiaWQAa2lvc0J1bmRsZUlkAG5wbGF5QXBwQ3JlYXRlZABncHJvamVjdBJpcHJvamVjdElkAGxzaWduaW5nUmVhZHkAanZlcmlmaWVkQXQAhmZjb2x1bW4AYmlkAGhwb3NpdGlvbgCCZGFyZ3MUmCRnYWdlbnRJZABqYnJhbmNoTmFtZQBoY2lTdGF0dXMAZmNvbHVtbgBpY3JlYXRlZEF0AGxkZXBsb3lTdGF0dXMAa2Rlc2NyaXB0aW9uAGJpZABocG9zaXRpb24AaHByTnVtYmVyAGVwclVybABncHJvamVjdBdpcHJvamVjdElkAGtzdG9yZVN0YXR1cwBodGhyZWFkSWQAZXRpdGxlAGp0b29sUHJlc2V0AGl1cGRhdGVkQXQAlmVjYXJkc4IAFmljcmVhdGVkQXQAaWNyZWF0ZWRCeQBtZGVmYXVsdEJyYW5jaABpZGVwbG95VXJsAGJpZABkbmFtZQBscmVwb0Z1bGxOYW1lAGRzbHVnAHBzdG9yZVByZWZsaWdodElkAG9zdG9yZVByZWZsaWdodHOCABgYknJhbmRyb2lkUGFja2FnZU5hbWUAbWFzY0FwcENyZWF0ZWQAYmlkAGtpb3NCdW5kbGVJZABucGxheUFwcENyZWF0ZWQAZ3Byb2plY3QXaXByb2plY3RJZABsc2lnbmluZ1JlYWR5AGp2ZXJpZmllZEF0AJgaZ2FnZW50SWQAamJyYW5jaE5hbWUAaGNpU3RhdHVzAGZjb2x1bW4AbGRlcGxveVN0YXR1cwBrZGVzY3JpcHRpb24AYmlkAGhwb3NpdGlvbgBocHJOdW1iZXIAZXByVXJsAGtzdG9yZVN0YXR1cwBldGl0bGUAanRvb2xQcmVzZXQAgmRhcmdzGBmYJGdhZ2VudElkAGpicmFuY2hOYW1lAGhjaVN0YXR1cwBmY29sdW1uAGljcmVhdGVkQXQAbGRlcGxveVN0YXR1cwBrZGVzY3JpcHRpb24AYmlkAGhwb3NpdGlvbgBocHJOdW1iZXIAZXByVXJsAGdwcm9qZWN0GBxpcHJvamVjdElkAGtzdG9yZVN0YXR1cwBodGhyZWFkSWQAZXRpdGxlAGp0b29sUHJlc2V0AGl1cGRhdGVkQXQAlmVjYXJkc4IAGBtpY3JlYXRlZEF0AGljcmVhdGVkQnkAbWRlZmF1bHRCcmFuY2gAaWRlcGxveVVybABiaWQAZG5hbWUAbHJlcG9GdWxsTmFtZQBkc2x1ZwBwc3RvcmVQcmVmbGlnaHRJZABvc3RvcmVQcmVmbGlnaHRzggAYHZJyYW5kcm9pZFBhY2thZ2VOYW1lAG1hc2NBcHBDcmVhdGVkAGJpZABraW9zQnVuZGxlSWQAbnBsYXlBcHBDcmVhdGVkAGdwcm9qZWN0GBxpcHJvamVjdElkAGxzaWduaW5nUmVhZHkAanZlcmlmaWVkQXQAjHJhbmRyb2lkUGFja2FnZU5hbWUAbWFzY0FwcENyZWF0ZWQAa2lvc0J1bmRsZUlkAG5wbGF5QXBwQ3JlYXRlZABpcHJvamVjdElkAGxzaWduaW5nUmVhZHkAgmRhcmdzGB6MhHBHRVQgL2JvYXJkX2NhcmRzWCAE9tOni91h7EQYcusA4wYoZy5XaOtNaePv9Pm4M8nBwgCCAAGEdUdFVCAvYm9hcmRfY2FyZHMve2lkfVggCy6xj0XczgEM0voeiLNP3j4UcJkBKlOFkhnnWmt397oAAYRtR0VUIC9wcm9qZWN0c1gg2rvRVD2U3dhgf8qKPsPlBy7oR9lHdBo+JCWRElSKp9UAggAChHJHRVQgL3Byb2plY3RzL3tpZH1YIJC/3aKM+czPWsQp7V25Y2wf4HuNvVk49pqRyK6xuf+vAAKEdUdFVCAvc3RvcmVfcHJlZmxpZ2h0c1ggKZG5Yx6258lJaFusJ7eiuTTcqUisbpXLOERAyN0UVl0AggADhHgaR0VUIC9zdG9yZV9wcmVmbGlnaHRzL3tpZH1YIHh62wjOatgOVV39xWmHF8lddlwS6RiJjz7+NaFhBqTrAAOEd1BPU1QgLyRwcm9jcy9jcmVhdGVDYXJkWCAK97K3JJYta/nsPXMicHLtqG63NuGaSusMFwueeFK1UQgEhHgaUE9TVCAvJHByb2NzL2NyZWF0ZVByb2plY3RYICmeP7cwM8e0GinRbukuYmAAoRe0CE6oDCR9SR+LzcwcDQqEd1BPU1QgLyRwcm9jcy9kZWxldGVDYXJkWCB3WQxuADunQjhRfLs7N9GRpWO/Q82mTlAhTU8KgpUqYhAPhHVQT1NUIC8kcHJvY3MvbW92ZUNhcmRYIMx0BnCJLO6zHB8ncPmNrkyQ6P7XKCDL8G6XpTtQY8qOFRGEd1BPU1QgLyRwcm9jcy91cGRhdGVDYXJkWCA2pJSd8NluXOB8cIPr04yTAUac/Ubfi5daX3UqW/4zFRgaFoR4IVBPU1QgLyRwcm9jcy91cHNlcnRTdG9yZVByZWZsaWdodFggJIuOM+df2SgPY447gDtHcokHgPuE8NKABw3ibQb4558YHxgd";
+
+export interface CratestackClientOptions {
+  basePath?: string;
+  fetch?: typeof fetch;
+  headers?: HeadersInit | (() => HeadersInit | Promise<HeadersInit>);
+  /** Opt in to compact wire keys: schema-declared fields travel as integer
+   *  keys (`application/vnd.cratestack.compact+json`). Default `false`, which
+   *  leaves the wire byte-identical to a client without the option. The
+   *  request body goes compact only after the op has answered compact once,
+   *  so an older server is never sent a body it cannot read. Loads the
+   *  optional peer `@cratestack/cbor` on first use; without it, or with a
+   *  release that predates `createCompactKeys`, the option is silently
+   *  inert. Error bodies stay named. */
+  compactKeys?: boolean;
+}
+
+/** Serializable request prepared before its first network attempt. */
+export interface PreparedCall {
+  version: 1;
+  method: string;
+  path: string;
+  url: string;
+  op: string;
+  contract: string;
+  keyTables: string;
+  headers: [string, string][];
+  body: string | null;
+}
+
+export interface CratestackRequestOptions {
+  body?: unknown;
+  headers?: HeadersInit | undefined;
+  query?: Record<string, unknown> | undefined;
+  signal?: AbortSignal | undefined;
+}
+
+// Issue #610: `request()` decodes the body and discards the `Response`,
+// so no caller can ever reach a response header (`ETag`, most notably —
+// the generated server stamps it on every `@version` model's GET/detail
+// response, and requires it back as `If-Match` on PATCH/DELETE). This
+// envelope is what `requestWithResponse()`/`getWithResponse()` return
+// instead, so the header becomes reachable without changing `request()`'s
+// existing return shape for every other call site.
+export interface CratestackResponseEnvelope<T> {
+  value: T;
+  response: Response;
+}
+
+const RESERVED_ERROR_MEMBERS: ReadonlySet<string> = new Set(["code", "message", "details"]);
+
+/** The members of a decoded error body beyond `code`, `message` and
+ *  `details`: what an `AuthProvider` refusal adds (cratestack#1208), such
+ *  as `{ error: "attestation_expired" }`. Every member is kept, as decoded;
+ *  empty when `body` is not an object. */
+function extraErrorMembers(body: unknown): Readonly<Record<string, unknown>> {
+  const extra: Record<string, unknown> = {};
+  if (typeof body === "object" && body !== null && !Array.isArray(body)) {
+    for (const [name, value] of Object.entries(body)) {
+      if (!RESERVED_ERROR_MEMBERS.has(name)) {
+        extra[name] = value;
+      }
+    }
+  }
+  return Object.freeze(extra);
+}
+
+/** The answer's `WWW-Authenticate` value, raw and unparsed (cratestack#1243);
+ *  empty when there is none. `Headers` joins two challenge lines with `, `,
+ *  so they arrive as one entry holding both. */
+function challengesOf(headers: Headers | undefined): readonly string[] {
+  const value = headers?.get("www-authenticate");
+  return Object.freeze(value ? [value] : []);
+}
+
+/** The extra member `error` of a step-up refusal (RFC 9470, cratestack#1244). */
+export const INSUFFICIENT_USER_AUTHENTICATION = "insufficient_user_authentication";
+
+/** What a step-up refusal asks for (cratestack#1244): an operation that
+ *  requires a fresher or stronger authentication than the caller presented.
+ *  Each requirement is present only when the refused operation declares it. */
+export interface StepUpRequired {
+  /** The longest time, in seconds, since the caller last authenticated. */
+  readonly maxAge: number | undefined;
+  /** The authentication context classes the operation accepts. */
+  readonly acrValues: readonly string[];
+  /** The authentication methods the operation requires. */
+  readonly amr: readonly string[];
+  /** Which requirements the caller failed: a subset of `"max_age"`, `"acr"`
+   *  and `"amr"`. */
+  readonly unmet: readonly string[];
+}
+
+/** Reads a step-up refusal once the transport's own test (`refused`: a 401,
+ *  or `unauthenticated`) passed: `undefined` unless the extra member `error`
+ *  is `insufficient_user_authentication`. Never throws: a missing or
+ *  mistyped field reads as absent or empty. */
+function readStepUp(
+  refused: boolean,
+  details: unknown,
+  extra: Readonly<Record<string, unknown>>,
+): StepUpRequired | undefined {
+  if (!refused || extra["error"] !== INSUFFICIENT_USER_AUTHENTICATION) {
+    return undefined;
+  }
+  const map: Record<string, unknown> =
+    typeof details === "object" && details !== null && !Array.isArray(details)
+      ? (details as Record<string, unknown>)
+      : {};
+  const strings = (name: string): readonly string[] => {
+    const value = map[name];
+    return Object.freeze(
+      Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [],
+    );
+  };
+  const raw = map["max_age"];
+  const maxAge = typeof raw === "bigint" ? Number(raw) : raw;
+  return Object.freeze({
+    maxAge:
+      typeof maxAge === "number" && Number.isSafeInteger(maxAge) && maxAge >= 0
+        ? maxAge
+        : undefined,
+    acrValues: strings("acr_values"),
+    amr: strings("amr"),
+    unmet: strings("unmet"),
+  });
+}
+
+/** Runs `call`; when it fails with a step-up refusal, hands the refusal to
+ *  `reprove` and, when that resolves `true` (the user authenticated again),
+ *  runs `call` **once** more and returns what it gives, even a second
+ *  refusal. Never loops (cratestack#1244).
+ *
+ *  `reprove` resolves `false` when the user declined or the re-proof failed;
+ *  the first refusal is then rethrown. Any other error, and one `reprove`
+ *  itself throws, propagates as it is.
+ *
+ *  ```ts
+ *  const receipt = await retryAfterStepUp(
+ *    () => client.procedures.transfer(args),
+ *    (stepUp) => session.reauthenticate({ maxAge: stepUp.maxAge }),
+ *  );
+ *  ``` */
+export async function retryAfterStepUp<T>(
+  call: () => Promise<T>,
+  reprove: (stepUp: StepUpRequired) => Promise<boolean>,
+): Promise<T> {
+  try {
+    return await call();
+  } catch (error) {
+    const stepUp = stepUpOf(error);
+    if (stepUp === undefined || !(await reprove(stepUp))) {
+      throw error;
+    }
+  }
+  return call();
+}
+
+/** The error envelope a CrateStack server answers with. Mirrors
+ *  `cratestack_core::CratestackErrorResponse`; the members an
+ *  `AuthProvider` refusal adds beside these three are on
+ *  {@link CratestackHttpError.extra}. */
+export interface CratestackErrorResponse {
+  code: string;
+  message: string;
+  details?: unknown;
+}
+
+function isErrorResponse(payload: unknown): payload is CratestackErrorResponse {
+  return (
+    typeof payload === "object" &&
+    payload !== null &&
+    typeof (payload as { code?: unknown }).code === "string"
+  );
+}
+
+/** Thrown when the server answers with a non-2xx status. `payload` is the
+ *  whole decoded body; the envelope's members are typed beside it: `body`
+ *  (`code`, `message`, `details`), `extra` (every other member, as an
+ *  `AuthProvider` refusal adds them) and `challenges` (the
+ *  `WWW-Authenticate` value). */
+export class CratestackHttpError extends Error {
+  readonly status: number;
+  readonly response: Response;
+  readonly payload: unknown;
+  /** The decoded envelope, or `undefined` when the payload is not one. */
+  readonly body: CratestackErrorResponse | undefined;
+  /** The envelope's `code` (`UNAUTHORIZED`, `FORBIDDEN`, ...). */
+  readonly code: string | undefined;
+  readonly details: unknown;
+  readonly extra: Readonly<Record<string, unknown>>;
+  readonly challenges: readonly string[];
+  /** The step-up refusal this answer is (cratestack#1244): a 401 whose
+   *  extra member `error` is `insufficient_user_authentication`, read from
+   *  `details`; `undefined` for any other error. */
+  readonly stepUp: StepUpRequired | undefined;
+
+  constructor(response: Response, payload: unknown) {
+    super(`CrateStack request failed with status ${response.status}`);
+    this.name = "CratestackHttpError";
+    this.status = response.status;
+    this.response = response;
+    this.payload = payload;
+    this.body = isErrorResponse(payload) ? payload : undefined;
+    this.code = this.body?.code;
+    this.details = this.body?.details;
+    this.extra = extraErrorMembers(this.body);
+    this.challenges = challengesOf(response.headers);
+    this.stepUp = readStepUp(this.status === 401, this.details, this.extra);
+  }
+}
+
+/** The step-up refusal of a {@link CratestackHttpError} (its `stepUp`);
+ *  `undefined` for anything else (cratestack#1244). */
+export function stepUpOf(error: unknown): StepUpRequired | undefined {
+  return error instanceof CratestackHttpError ? error.stepUp : undefined;
+}
+
+export class CratestackRuntime {
+  readonly origin: string;
+  readonly basePath: string;
+  readonly fetchFn: typeof fetch;
+  readonly defaultHeaders: HeadersInit | (() => HeadersInit | Promise<HeadersInit>) | undefined;
+  private readonly compact: RestCompactSession | undefined;
+
+  constructor(origin: string, options: CratestackClientOptions = {}) {
+    this.origin = trimTrailingSlashes(origin);
+    this.basePath = options.basePath ?? "/api";
+    // `.bind(globalThis)`, not the bare global — some browsers' `fetch`
+    // is spec'd to throw `TypeError: Illegal invocation` when called
+    // with a receiver other than the global object (verified for real:
+    // storing the bare function on `this` and calling it as
+    // `this.fetchFn(...)` reproduces exactly that in Chrome/Vite dev,
+    // even though the same code runs fine under Node's `fetch`, which
+    // is why this was never caught by a Node-only test). A caller-
+    // supplied `options.fetch` is trusted to already be correctly bound.
+    this.fetchFn = options.fetch ?? fetch.bind(globalThis);
+    this.defaultHeaders = options.headers;
+    this.compact =
+      options.compactKeys === true
+        ? new RestCompactSession(KEY_TABLES, Object.keys(OP_CONTRACTS))
+        : undefined;
+  }
+
+  /** Prepare a keyed request for caller-owned durable storage before sending. */
+  async prepare(method: string, path: string, options: CratestackRequestOptions = {}): Promise<PreparedCall> {
+    if (!["POST", "PUT", "PATCH", "DELETE"].includes(method.toUpperCase())) throw new Error("prepare requires a mutation");
+    const target = new URL(this.url(path, options.query));
+    if (target.username || target.password) throw new Error("prepared URL must not contain userinfo");
+    const headers = new Headers(await resolveHeaders(this.defaultHeaders));
+    for (const [key, value] of new Headers(options.headers)) headers.set(key, value);
+    if (!headers.get("Idempotency-Key")) throw new Error("prepare requires an Idempotency-Key");
+    const routes = this.compact ?? new RestCompactSession(KEY_TABLES, Object.keys(OP_CONTRACTS));
+    const op = routes.opOf(method, path);
+    const contract = op === undefined ? undefined : OP_CONTRACTS[op];
+    if (op === undefined || contract === undefined) throw new Error("unknown prepared route");
+    let body = options.body === undefined ? null : JSON.stringify(encodeBinaryAsJson(options.body));
+    headers.set("Accept", "application/json");
+    if (body !== null) headers.set("Content-Type", "application/json");
+    const compact = await this.compact?.begin(method, path, headers.get("Idempotency-Key") ?? undefined);
+    if (compact !== undefined) {
+      compact.applyHeaders(headers, body !== null);
+      if (body !== null) body = compact.encodeBody(body);
+    }
+    if (body !== null && new TextEncoder().encode(body).length > 8 * 1024 * 1024) throw new Error("prepared body too large");
+    for (const name of [...headers.keys()]) if (!["idempotency-key", "if-match", "accept", "content-type", "cratestack-contract"].includes(name)) headers.delete(name);
+    const prepared: PreparedCall = { version: 1, method: method.toUpperCase(), path, url: target.toString(), op, contract, keyTables: KEY_TABLES, headers: [...headers], body };
+    if (new TextEncoder().encode(JSON.stringify(prepared)).length > 16 * 1024 * 1024) throw new Error("prepared call too large");
+    return prepared;
+  }
+
+  async executePrepared<T>(prepared: PreparedCall, signal?: AbortSignal): Promise<T> {
+    const serialized = JSON.stringify(prepared);
+    if (new TextEncoder().encode(serialized).length > 16 * 1024 * 1024) throw new Error("prepared call too large");
+    prepared = JSON.parse(serialized) as PreparedCall;
+    if (Object.keys(prepared).sort().join(",") !== "body,contract,headers,keyTables,method,op,path,url,version" || prepared.version !== 1 ||
+      typeof prepared.method !== "string" || typeof prepared.path !== "string" || typeof prepared.url !== "string" ||
+      typeof prepared.op !== "string" || typeof prepared.contract !== "string" || prepared.contract !== OP_CONTRACTS[prepared.op] || prepared.keyTables !== KEY_TABLES ||
+      !Array.isArray(prepared.headers) || (prepared.body !== null && typeof prepared.body !== "string")) {
+      throw new Error("invalid or incompatible prepared call");
+    }
+    const target = new URL(prepared.url);
+    if (target.username || target.password) throw new Error("prepared URL must not contain userinfo");
+    if (prepared.body !== null) JSON.parse(prepared.body);
+    const names = new Set<string>();
+    for (const pair of prepared.headers) {
+      if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== "string" || typeof pair[1] !== "string") throw new Error("invalid prepared header");
+      const name = pair[0].toLowerCase();
+      if (names.has(name) || !["idempotency-key", "if-match", "accept", "content-type", "cratestack-contract"].includes(name) || new TextEncoder().encode(pair[1]).length > 8192) throw new Error("invalid prepared header");
+      names.add(name);
+    }
+    const routes = this.compact ?? new RestCompactSession(KEY_TABLES, Object.keys(OP_CONTRACTS));
+    if (!["POST", "PUT", "PATCH", "DELETE"].includes(prepared.method) || routes.opOf(prepared.method, prepared.path) !== prepared.op ||
+      this.url(prepared.path).split("?")[0] !== prepared.url.split("?")[0] ||
+      (prepared.body !== null && new TextEncoder().encode(prepared.body).length > 8 * 1024 * 1024)) throw new Error("invalid prepared route or body");
+    const saved = new Headers(prepared.headers);
+    if (!saved.get("Idempotency-Key")) throw new Error("invalid prepared key");
+    const headers = new Headers(await resolveHeaders(this.defaultHeaders));
+    if (SCHEMA_SHA256 !== "") headers.set(SCHEMA_SHA_HEADER, SCHEMA_SHA256);
+    for (const name of ["idempotency-key", "if-match", "accept", "content-type", "cratestack-contract"]) headers.delete(name);
+    for (const [key, value] of saved) headers.set(key, value);
+    const compact = await this.compact?.begin(prepared.method, prepared.path, headers.get("Idempotency-Key") ?? undefined);
+    if (headers.has("Cratestack-Contract") && compact === undefined) throw new Error("compact decoder unavailable");
+    const expected = new Headers();
+    if (compact !== undefined) compact.applyHeaders(expected, prepared.body !== null);
+    const contentType = saved.get("content-type");
+    if (saved.get("accept") !== (compact ? expected.get("accept") : "application/json") ||
+        saved.get("cratestack-contract") !== expected.get("cratestack-contract") ||
+        (prepared.body !== null && contentType !== "application/json" && contentType !== "application/vnd.cratestack.compact+json") ||
+        (contentType === "application/vnd.cratestack.compact+json" && compact === undefined)) throw new Error("invalid prepared media or selector");
+
+    const response = await this.fetchFn(prepared.url, { method: prepared.method, headers, body: prepared.body, signal: signal ?? null });
+    const payload = await readResponsePayload(response, compact);
+    if (!response.ok) throw new CratestackHttpError(response, payload);
+    return payload as T;
+  }
+
+  async request<T>(
+    method: string,
+    path: string,
+    options: CratestackRequestOptions = {},
+  ): Promise<T> {
+    const { value } = await this.requestWithResponse<T>(method, path, options);
+    return value;
+  }
+
+  // Same request as `request()`, but returns the `Response` alongside the
+  // decoded value (issue #610) instead of discarding it — `request()` is
+  // now a thin wrapper around this that keeps only `.value`, so every
+  // existing call site's return shape is unchanged.
+  async requestWithResponse<T>(
+    method: string,
+    path: string,
+    options: CratestackRequestOptions = {},
+  ): Promise<CratestackResponseEnvelope<T>> {
+    const headers = new Headers(await resolveHeaders(this.defaultHeaders));
+    if (SCHEMA_SHA256 !== "") {
+      headers.set(SCHEMA_SHA_HEADER, SCHEMA_SHA256);
+    }
+    headers.set("Accept", "application/json");
+
+    const effectiveHeaders = new Headers(headers);
+    for (const [key, value] of new Headers(options.headers)) effectiveHeaders.set(key, value);
+    const compact = await this.compact?.begin(method, path, effectiveHeaders.get("Idempotency-Key") ?? undefined);
+    let body: BodyInit | undefined;
+    if (options.body !== undefined) {
+      headers.set("Content-Type", "application/json");
+      // `encodeBinaryAsJson` rewrites every `Uint8Array` (a `Bytes`
+      // field's client-side type) into the integer array the wire uses —
+      // `JSON.stringify` alone turns one into an index-keyed object no
+      // server-side `Vec<u8>` can decode — and every `bigint` (a `BigInt`
+      // field) into its canonical decimal string, which `JSON.stringify`
+      // alone refuses to serialize at all. Unconditional here, unlike the
+      // RPC transport's codec-dependent handling, because a REST request
+      // body is always JSON.
+      body = JSON.stringify(encodeBinaryAsJson(options.body));
+    }
+    if (compact !== undefined) {
+      compact.applyHeaders(headers, body !== undefined);
+      if (typeof body === "string") {
+        body = compact.encodeBody(body);
+      }
+    }
+
+    for (const [key, value] of new Headers(options.headers)) {
+      headers.set(key, value);
+    }
+
+    const response = await this.fetchFn(this.url(path, options.query), {
+      method,
+      headers,
+      body: body ?? null,
+      signal: options.signal ?? null,
+    });
+
+    if (!response.ok) {
+      // A `415` sends the op back to named bodies (see `./compact`).
+      compact?.noteFailure(response.status);
+    }
+    const payload = await readResponsePayload(response, compact);
+    if (!response.ok) {
+      throw new CratestackHttpError(response, payload);
+    }
+    return { value: payload as T, response };
+  }
+
+  get<T>(path: string, options: Omit<CratestackRequestOptions, "body"> = {}): Promise<T> {
+    return this.request<T>("GET", path, options);
+  }
+
+  // Issue #610: the READ half of the ETag/If-Match round trip — read
+  // `.response.headers.get("etag")` off the result, then pass that value
+  // as `ifMatch` to a generated model's `update`/`delete` method.
+  getWithResponse<T>(
+    path: string,
+    options: Omit<CratestackRequestOptions, "body"> = {},
+  ): Promise<CratestackResponseEnvelope<T>> {
+    return this.requestWithResponse<T>("GET", path, options);
+  }
+
+  post<T>(path: string, body: unknown, options: Omit<CratestackRequestOptions, "body"> = {}): Promise<T> {
+    return this.request<T>("POST", path, { ...options, body });
+  }
+
+  patch<T>(path: string, body: unknown, options: Omit<CratestackRequestOptions, "body"> = {}): Promise<T> {
+    return this.request<T>("PATCH", path, { ...options, body });
+  }
+
+  delete<T>(path: string, options: Omit<CratestackRequestOptions, "body"> = {}): Promise<T> {
+    return this.request<T>("DELETE", path, options);
+  }
+
+  private url(path: string, query?: Record<string, unknown>): string {
+    const normalizedBase = trimTrailingSlashes(this.basePath);
+    const normalizedPath = path.startsWith("/") ? path : `/${path}`;
+    const url = new URL(`${normalizedBase}${normalizedPath}`, `${this.origin}/`);
+    appendQuery(url.searchParams, query);
+    return url.toString();
+  }
+}
+
+async function resolveHeaders(
+  headers: HeadersInit | (() => HeadersInit | Promise<HeadersInit>) | undefined,
+): Promise<HeadersInit | undefined> {
+  if (typeof headers === "function") {
+    return headers();
+  }
+  return headers;
+}
+
+async function readResponsePayload(
+  response: Response,
+  compact?: RestCompactCall,
+): Promise<unknown> {
+  if (response.status === 204) {
+    return undefined;
+  }
+
+  const text = await response.text();
+  if (text.length === 0) {
+    return undefined;
+  }
+
+  const contentType = response.headers.get("Content-Type") ?? "";
+  // A compact body is transcoded back to plain JSON; an error body never is.
+  if (
+    compact !== undefined &&
+    response.ok &&
+    contentType.split(";", 1)[0]?.trim() === COMPACT_JSON_CONTENT_TYPE
+  ) {
+    return JSON.parse(compact.decodeResponse(text));
+  }
+  if (contentType.includes("application/json")) {
+    return JSON.parse(text);
+  }
+  return text;
+}
+
+function appendQuery(searchParams: URLSearchParams, query?: Record<string, unknown>): void {
+  if (!query) {
+    return;
+  }
+
+  for (const [key, value] of Object.entries(query)) {
+    appendQueryValue(searchParams, key, value);
+  }
+}
+
+function appendQueryValue(searchParams: URLSearchParams, key: string, value: unknown): void {
+  if (value === undefined || value === null) {
+    return;
+  }
+
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      appendQueryValue(searchParams, key, item);
+    }
+    return;
+  }
+
+  if (typeof value === "object") {
+    // The same walk the body gets: an object-valued query entry
+    // (`computedParams`) may hold a `bigint`, which `JSON.stringify` throws
+    // on. A scalar `bigint` below needs nothing: `String(7n)` is `"7"`.
+    searchParams.set(key, JSON.stringify(encodeBinaryAsJson(value)));
+    return;
+  }
+
+  searchParams.append(key, String(value));
+}
+
+function trimTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 47) {
+    end--;
+  }
+  return value.slice(0, end);
+}

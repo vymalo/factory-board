@@ -1,0 +1,482 @@
+{
+  "format_version": 2,
+  "projections": {
+    "tables": {
+      "board_cards": {
+        "name": "board_cards",
+        "rename_from": null,
+        "columns": [
+          {
+            "name": "id",
+            "ty": {
+              "Scalar": "Uuid"
+            },
+            "arity": "Required",
+            "default": null,
+            "primary_key": true
+          },
+          {
+            "name": "project_id",
+            "ty": {
+              "Scalar": "Uuid"
+            },
+            "arity": "Required",
+            "default": null,
+            "primary_key": false
+          },
+          {
+            "name": "title",
+            "ty": {
+              "Scalar": "String"
+            },
+            "arity": "Required",
+            "default": null,
+            "primary_key": false
+          },
+          {
+            "name": "description",
+            "ty": {
+              "Scalar": "String"
+            },
+            "arity": "Required",
+            "default": {
+              "Literal": "''"
+            },
+            "primary_key": false
+          },
+          {
+            "name": "board_column",
+            "ty": {
+              "Enum": "BoardColumn"
+            },
+            "arity": "Required",
+            "default": {
+              "Literal": "'backlog'"
+            },
+            "primary_key": false
+          },
+          {
+            "name": "position",
+            "ty": {
+              "Scalar": "Int"
+            },
+            "arity": "Required",
+            "default": {
+              "Literal": "0"
+            },
+            "primary_key": false
+          },
+          {
+            "name": "thread_id",
+            "ty": {
+              "Scalar": "Uuid"
+            },
+            "arity": "Required",
+            "default": null,
+            "primary_key": false
+          },
+          {
+            "name": "agent_id",
+            "ty": {
+              "Scalar": "String"
+            },
+            "arity": "Required",
+            "default": null,
+            "primary_key": false
+          },
+          {
+            "name": "tool_preset",
+            "ty": {
+              "Scalar": "String"
+            },
+            "arity": "Optional",
+            "default": null,
+            "primary_key": false
+          },
+          {
+            "name": "branch_name",
+            "ty": {
+              "Scalar": "String"
+            },
+            "arity": "Optional",
+            "default": null,
+            "primary_key": false
+          },
+          {
+            "name": "pr_number",
+            "ty": {
+              "Scalar": "Int"
+            },
+            "arity": "Optional",
+            "default": null,
+            "primary_key": false
+          },
+          {
+            "name": "pr_url",
+            "ty": {
+              "Scalar": "String"
+            },
+            "arity": "Optional",
+            "default": null,
+            "primary_key": false
+          },
+          {
+            "name": "ci_status",
+            "ty": {
+              "Scalar": "String"
+            },
+            "arity": "Optional",
+            "default": null,
+            "primary_key": false
+          },
+          {
+            "name": "deploy_status",
+            "ty": {
+              "Scalar": "String"
+            },
+            "arity": "Optional",
+            "default": null,
+            "primary_key": false
+          },
+          {
+            "name": "store_status",
+            "ty": {
+              "Scalar": "String"
+            },
+            "arity": "Optional",
+            "default": null,
+            "primary_key": false
+          },
+          {
+            "name": "created_at",
+            "ty": {
+              "Scalar": "DateTime"
+            },
+            "arity": "Required",
+            "default": {
+              "Generated": "Now"
+            },
+            "primary_key": false
+          },
+          {
+            "name": "updated_at",
+            "ty": {
+              "Scalar": "DateTime"
+            },
+            "arity": "Required",
+            "default": {
+              "Generated": "Now"
+            },
+            "primary_key": false
+          }
+        ],
+        "column_renames": [],
+        "indexes": [
+          {
+            "name": "board_cards_thread_id_key",
+            "table": "board_cards",
+            "columns": [
+              "thread_id"
+            ],
+            "unique": true,
+            "using": null,
+            "opclass": null,
+            "where_predicate": null
+          }
+        ],
+        "checks": [
+          {
+            "table": "board_cards",
+            "column": "board_column",
+            "name": "board_cards_board_column_enum_check",
+            "kind": {
+              "Enum": {
+                "variants": [
+                  "backlog",
+                  "ready",
+                  "in_progress",
+                  "in_review",
+                  "done"
+                ],
+                "list": false
+              }
+            }
+          }
+        ],
+        "foreign_keys": [
+          {
+            "name": "board_cards_project_id_fkey",
+            "table": "board_cards",
+            "column": "project_id",
+            "referenced_table": "projects",
+            "referenced_column": "id",
+            "on_delete": "Cascade",
+            "on_update": "NoAction"
+          }
+        ],
+        "model": "BoardCard",
+        "field_columns": {
+          "agentId": "agent_id",
+          "branchName": "branch_name",
+          "ciStatus": "ci_status",
+          "column": "board_column",
+          "createdAt": "created_at",
+          "deployStatus": "deploy_status",
+          "description": "description",
+          "id": "id",
+          "position": "position",
+          "prNumber": "pr_number",
+          "prUrl": "pr_url",
+          "projectId": "project_id",
+          "storeStatus": "store_status",
+          "threadId": "thread_id",
+          "title": "title",
+          "toolPreset": "tool_preset",
+          "updatedAt": "updated_at"
+        }
+      },
+      "projects": {
+        "name": "projects",
+        "rename_from": null,
+        "columns": [
+          {
+            "name": "id",
+            "ty": {
+              "Scalar": "Uuid"
+            },
+            "arity": "Required",
+            "default": null,
+            "primary_key": true
+          },
+          {
+            "name": "name",
+            "ty": {
+              "Scalar": "String"
+            },
+            "arity": "Required",
+            "default": null,
+            "primary_key": false
+          },
+          {
+            "name": "slug",
+            "ty": {
+              "Scalar": "String"
+            },
+            "arity": "Required",
+            "default": null,
+            "primary_key": false
+          },
+          {
+            "name": "repo_full_name",
+            "ty": {
+              "Scalar": "String"
+            },
+            "arity": "Required",
+            "default": null,
+            "primary_key": false
+          },
+          {
+            "name": "default_branch",
+            "ty": {
+              "Scalar": "String"
+            },
+            "arity": "Required",
+            "default": {
+              "Literal": "'main'"
+            },
+            "primary_key": false
+          },
+          {
+            "name": "store_preflight_id",
+            "ty": {
+              "Scalar": "Uuid"
+            },
+            "arity": "Optional",
+            "default": null,
+            "primary_key": false
+          },
+          {
+            "name": "deploy_url",
+            "ty": {
+              "Scalar": "String"
+            },
+            "arity": "Optional",
+            "default": null,
+            "primary_key": false
+          },
+          {
+            "name": "created_by",
+            "ty": {
+              "Scalar": "String"
+            },
+            "arity": "Required",
+            "default": null,
+            "primary_key": false
+          },
+          {
+            "name": "created_at",
+            "ty": {
+              "Scalar": "DateTime"
+            },
+            "arity": "Required",
+            "default": {
+              "Generated": "Now"
+            },
+            "primary_key": false
+          }
+        ],
+        "column_renames": [],
+        "indexes": [
+          {
+            "name": "projects_slug_key",
+            "table": "projects",
+            "columns": [
+              "slug"
+            ],
+            "unique": true,
+            "using": null,
+            "opclass": null,
+            "where_predicate": null
+          }
+        ],
+        "checks": [],
+        "foreign_keys": [],
+        "model": "Project",
+        "field_columns": {
+          "createdAt": "created_at",
+          "createdBy": "created_by",
+          "defaultBranch": "default_branch",
+          "deployUrl": "deploy_url",
+          "id": "id",
+          "name": "name",
+          "repoFullName": "repo_full_name",
+          "slug": "slug",
+          "storePreflightId": "store_preflight_id"
+        }
+      },
+      "store_preflights": {
+        "name": "store_preflights",
+        "rename_from": null,
+        "columns": [
+          {
+            "name": "id",
+            "ty": {
+              "Scalar": "Uuid"
+            },
+            "arity": "Required",
+            "default": null,
+            "primary_key": true
+          },
+          {
+            "name": "project_id",
+            "ty": {
+              "Scalar": "Uuid"
+            },
+            "arity": "Required",
+            "default": null,
+            "primary_key": false
+          },
+          {
+            "name": "android_package_name",
+            "ty": {
+              "Scalar": "String"
+            },
+            "arity": "Required",
+            "default": null,
+            "primary_key": false
+          },
+          {
+            "name": "ios_bundle_id",
+            "ty": {
+              "Scalar": "String"
+            },
+            "arity": "Required",
+            "default": null,
+            "primary_key": false
+          },
+          {
+            "name": "play_app_created",
+            "ty": {
+              "Scalar": "Boolean"
+            },
+            "arity": "Required",
+            "default": {
+              "Literal": "false"
+            },
+            "primary_key": false
+          },
+          {
+            "name": "asc_app_created",
+            "ty": {
+              "Scalar": "Boolean"
+            },
+            "arity": "Required",
+            "default": {
+              "Literal": "false"
+            },
+            "primary_key": false
+          },
+          {
+            "name": "signing_ready",
+            "ty": {
+              "Scalar": "Boolean"
+            },
+            "arity": "Required",
+            "default": {
+              "Literal": "false"
+            },
+            "primary_key": false
+          },
+          {
+            "name": "verified_at",
+            "ty": {
+              "Scalar": "DateTime"
+            },
+            "arity": "Optional",
+            "default": null,
+            "primary_key": false
+          }
+        ],
+        "column_renames": [],
+        "indexes": [
+          {
+            "name": "store_preflights_project_id_key",
+            "table": "store_preflights",
+            "columns": [
+              "project_id"
+            ],
+            "unique": true,
+            "using": null,
+            "opclass": null,
+            "where_predicate": null
+          }
+        ],
+        "checks": [],
+        "foreign_keys": [
+          {
+            "name": "store_preflights_project_id_fkey",
+            "table": "store_preflights",
+            "column": "project_id",
+            "referenced_table": "projects",
+            "referenced_column": "id",
+            "on_delete": "Cascade",
+            "on_update": "NoAction"
+          }
+        ],
+        "model": "StorePreflight",
+        "field_columns": {
+          "androidPackageName": "android_package_name",
+          "ascAppCreated": "asc_app_created",
+          "id": "id",
+          "iosBundleId": "ios_bundle_id",
+          "playAppCreated": "play_app_created",
+          "projectId": "project_id",
+          "signingReady": "signing_ready",
+          "verifiedAt": "verified_at"
+        }
+      }
+    },
+    "views": {},
+    "declared_extensions": []
+  }
+}
