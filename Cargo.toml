@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.98.0"
 license = "Apache-2.0"
-description = "Companion CrateStack + Authkestra Kanban board and webhook state service for App Factory (ADR 0072)"
+description = "Companion CrateStack + Authkestra Kanban board and webhook state service for App Factory (ADR 0073)"
 
 [dependencies]
 authkestra = { version = "0.15.3", default-features = false, features = ["axum", "engine", "resource", "rustls-no-provider"] }

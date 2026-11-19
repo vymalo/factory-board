@@ -1039,7 +1039,7 @@ async fn postgres_end_to_end_board_procedures_idempotency_and_webhooks() {
             "args": {
                 "projectId": dup_proj_2_id,
                 "title": "Shared Card 2",
-                "agentId": "adam-coder-budget",
+                "agentId": "adam-coder-light",
                 "branchName": "feat/shared"
             }
         })),

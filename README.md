@@ -1,6 +1,6 @@
 # factory-board
 
-Standalone CrateStack (`cratestack-pg 0.20.4`) + Authkestra (`0.15.3`, `rustls-no-provider` + `ring`) Kanban board and webhook state service for App Factory (`ADR 0072`).
+Standalone CrateStack (`cratestack-pg 0.20.4`) + Authkestra (`0.15.3`, `rustls-no-provider` + `ring`) Kanban board and webhook state service for App Factory (`ADR 0073`).
 
 Owns `Project`, `StorePreflight`, and `BoardCard` state (with 1:1 `thread_id` UUIDv7 linkage to `another-agentic-system` orchestrator threads), post-auth `Idempotency-Key` enforcement, GitHub/deploy webhook ingestion, and the generated TypeScript SDK at `sdk/ts/`.
 
